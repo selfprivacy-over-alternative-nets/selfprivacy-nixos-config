@@ -43,6 +43,7 @@ in
     ./users.nix
     ./webserver/nginx.nix
     ./webserver/memcached.nix
+    ./tor/tor.nix
     ./postgresql/postgresql.nix
     # ./resources/limits.nix
   ];

@@ -130,6 +130,57 @@
             testScript = ''machine.succeed("getent passwd legacy-user")'';
           };
 
+          # tor/tor.nix on its own: the onions' web servers and certificates, a power cut, renewal, Tor not starting
+          tor = import ./checks/tor.nix { inherit pkgs; };
+
+          # Tor (tor/tor.nix): the API at an onion address of its own, Nextcloud at another one (its `onion` setting).
+          # The VMs have no internet, so no onion is published: the test hands each request to the onion's web server
+          # the way Tor does, with the onion address as its name.
+          first-boot-tor = mkFirstBoot {
+            userdataOverrides = {
+              tor.enable = true;
+              useBinds = false;
+              modules.nextcloud = {
+                enable = true;
+                onion = true;
+              };
+            };
+            extraModules = [
+              (
+                { pkgs, ... }:
+                {
+                  environment.systemPackages = [ pkgs.openssl ]; # for tests
+                  virtualisation.memorySize = 3072;
+                  virtualisation.cores = 2;
+                }
+              )
+            ];
+            testScript = ''
+              def over_onion(name, path):
+                machine.wait_until_succeeds(f"test -s /var/lib/tor/onion/{name}/hostname", timeout=120)
+                address = machine.succeed(f"cat /var/lib/tor/onion/{name}/hostname").strip()
+                port = {"selfprivacy-api": 7443, "nextcloud": 7444}[name]
+                at = f"--connect-to ::127.0.0.1:{port} https://{address}"
+                body = machine.wait_until_succeeds(f"curl --fail --silent --show-error --insecure {at}{path}", timeout=120)
+                # the certificate is for that address, and no other name gets through
+                machine.succeed(f"openssl x509 -in /var/lib/selfprivacy-onion/{name}/cert.pem -noout -ext subjectAltName | grep -F {address}")
+                other = "a" * 56 + ".onion"
+                code = machine.succeed(f"curl --silent --insecure --output /dev/null --write-out '%{{http_code}}' --connect-to ::127.0.0.1:{port} https://{other}/").strip()
+                assert code == "421", f"{name}'s onion answered {code} for another name"
+                return address, body
+
+              machine.wait_for_unit("tor.service")
+              api, version = over_onion("selfprivacy-api", "/api/version")
+              assert "version" in json.loads(version), version
+              cloud, status = over_onion("nextcloud", "/status.php")
+              assert json.loads(status)["installed"] is True, status
+              assert api != cloud, "the API and Nextcloud share an onion address"
+
+              # the server is no Tor client: nothing it sends goes through Tor
+              machine.fail("ss -ltn | grep -q ':9050 '")
+            '';
+          };
+
           mail =
             let
               mailIntegrationTest = pkgs.writers.writePython3Bin "mail-integration-test" {

@@ -129,11 +129,28 @@ in
           weight = 4;
         };
       };
+    onion =
+      (lib.mkOption {
+        type = types.bool;
+        default = false;
+        description = "Also reachable over Tor, at an onion address of its own (while Tor is on in the server's settings)";
+      })
+      // {
+        meta = {
+          type = "bool";
+          weight = 6;
+        };
+      };
   };
 
   # config = lib.mkIf sp.modules.nextcloud.enable
   config = lib.mkIf sp.modules.nextcloud.enable (
     lib.mkMerge [
+      (lib.mkIf (cfg.onion && config.selfprivacy.tor.enable) {
+        # an onion address of its own (tor/tor.nix), which answers only for that address
+        selfprivacy.tor.onions.nextcloud.virtualHost = hostName;
+        services.nextcloud.settings.trusted_domains = [ "*.onion" ];
+      })
       {
         warnings =
           lib.optional unknownVersion "Nextcloud package version '${cfg.packageVersion}' is unavailable; using the current version ${currentVersion}."
