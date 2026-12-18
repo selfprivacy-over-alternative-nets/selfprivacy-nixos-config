@@ -190,7 +190,9 @@ in
         };
         log = {
           ROOT_PATH = "${stateDir}/log";
-          LEVEL = if cfg.debug then "Warn" else "Trace";
+          # Fork: the other way round upstream (Trace unless debug) — Forgejo then logged every request and the login
+          # tokens Kanidm sent it (its OAuth2 trace lines) into the journal.
+          LEVEL = if cfg.debug then "Trace" else "Warn";
         };
         auth.DISABLE_LOGIN_FORM = true;
         service = {
