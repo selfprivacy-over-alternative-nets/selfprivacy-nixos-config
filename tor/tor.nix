@@ -35,6 +35,27 @@ let
   filesDir = name: "/var/lib/selfprivacy-onion/${name}";
   unitOf = name: "selfprivacy-onion-${name}";
 
+  # The way Tor gets into the Tor network (tor/way.py): the direct way, and when a network keeps it out, up the ladder —
+  # obfs4 bridges, Snowflake, meek — one rung per `patience` minutes, over Tor's control socket; the way it got in by is
+  # kept and set again after a restart. `selfprivacy-tor-way status` on the server says where it is.
+  wayStateDir = "/var/lib/selfprivacy-tor-way";
+  wayEnv = {
+    SP_TOR_WAY_STATE = wayStateDir;
+    SP_TOR_WAY_CONTROL = "/run/tor/control";
+    SP_TOR_WAY_COOKIE = "/run/tor/control.authcookie";
+    SP_TOR_WAY_LADDER = lib.concatStringsSep " " cfg.way.ladder;
+    SP_TOR_WAY_PATIENCE = toString (cfg.way.patience * 60);
+    SP_TOR_WAY_BUILTIN = "${./builtin-bridges.json}";
+    # obfs4 and meek_lite: Tor's lyrebird (nixpkgs' `obfs4`; its `lyrebird` is another program); snowflake: its client
+    SP_TOR_WAY_TRANSPORTS = "obfs4=${pkgs.obfs4}/bin/lyrebird meek_lite=${pkgs.obfs4}/bin/lyrebird snowflake=${pkgs.snowflake}/bin/client";
+  };
+  wayBin = pkgs.writeShellScriptBin "selfprivacy-tor-way" ''
+    ${lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg (toString v)}") wayEnv
+    )}
+    exec ${pkgs.python3}/bin/python3 -I ${./way.py} "$@"
+  '';
+
   # Makes the onion's certificate when it has none, a damaged one (a file cut short by a power cut, a key that is not the
   # certificate's), one for another address, or one that runs out within 30 days; and the line that lets only requests for
   # that address through. Waits up to a minute for Tor to write the address; without one, a certificate for *.onion and any
@@ -149,6 +170,37 @@ in
         }
       );
     };
+    way = {
+      ladder = mkOption {
+        type = types.listOf (
+          types.enum [
+            "direct"
+            "obfs4"
+            "snowflake"
+            "meek"
+          ]
+        );
+        default = [
+          "direct"
+          "obfs4"
+          "snowflake"
+          "meek"
+        ];
+        description = ''
+          The ways Tor tries to get into the Tor network, in order: each is given `patience` minutes before the next
+          is tried (after the last, the first again). Tor Browser's own ways past a network that blocks Tor: obfs4
+          bridges, Snowflake, meek. The way Tor got in by is kept and set again after a restart.
+        '';
+      };
+      patience = mkOption {
+        type = types.ints.positive;
+        default = 46;
+        description = ''
+          Minutes Tor is given to get in one way before the next way is tried. Generous on purpose: Tor waits longer
+          between its tries the longer it fails, and a network may let it in late.
+        '';
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -157,6 +209,12 @@ in
     services.tor = {
       enable = true;
       client.enable = false; # no SOCKS port: the server reaches nothing through Tor
+      # the control socket (a unix socket, root and the tor group only) the way is set over; the cookie proves the caller
+      controlSocket.enable = true;
+      settings = {
+        CookieAuthentication = true;
+        CookieAuthFile = "/run/tor/control.authcookie";
+      };
       relay.onionServices = lib.genAttrs names (name: {
         map = [
           {
@@ -206,6 +264,24 @@ in
           ) names;
           startAt = "daily";
         };
+        selfprivacy-tor-way = {
+          description = "The way Tor gets into the Tor network: direct, or over a bridge when the network keeps it out";
+          after = [ "tor.service" ];
+          serviceConfig = {
+            Type = "oneshot";
+            StateDirectory = "selfprivacy-tor-way";
+            ExecStart = "${wayBin}/bin/selfprivacy-tor-way tick";
+          };
+        };
       };
+    systemd.timers.selfprivacy-tor-way = {
+      description = "A look every minute at the way Tor gets into the Tor network";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "1min";
+        OnUnitActiveSec = "1min";
+      };
+    };
+    environment.systemPackages = [ wayBin ];
   };
 }

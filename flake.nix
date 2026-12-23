@@ -133,6 +133,18 @@
           # tor/tor.nix on its own: the onions' web servers and certificates, a power cut, renewal, Tor not starting
           tor = import ./checks/tor.nix { inherit pkgs; };
 
+          # tor/way.py: the ladder of ways into the Tor network — in a VM without internet, every rung set over Tor's
+          # control socket and each transport's program running inside Tor's sandbox …
+          tor-way = import ./checks/tor-way.nix { inherit pkgs; };
+          # … and its every step against a stand-in Tor (in, lost, a restart, refused, the fetched bridge list)
+          tor-way-unit =
+            pkgs.runCommand "selfprivacy-tor-way-unit" { nativeBuildInputs = [ pkgs.python3 ]; }
+              ''
+                cd ${./tor}
+                python3 -I test_way.py
+                touch $out
+              '';
+
           # Tor (tor/tor.nix): the API at an onion address of its own, Nextcloud at another one (its `onion` setting).
           # The VMs have no internet, so no onion is published: the test hands each request to the onion's web server
           # the way Tor does, with the onion address as its name.
